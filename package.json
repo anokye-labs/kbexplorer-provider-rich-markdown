@@ -15,7 +15,9 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node scripts/run-tests.js"
+    "lint": "oxlint --deny-warnings src/ tests/ scripts/",
+    "test": "node scripts/run-tests.js",
+    "coverage": "node scripts/run-tests.js --experimental-test-coverage --test-coverage-include=src/**/*.js --test-coverage-lines=95 --test-coverage-branches=76 --test-coverage-functions=100"
   },
   "keywords": [
     "kbexplorer",
@@ -39,5 +41,8 @@
   },
   "dependencies": {
     "@anokye-labs/kbexplorer-core": "^0.6.0"
+  },
+  "devDependencies": {
+    "oxlint": "^1.96.0"
   }
 }
