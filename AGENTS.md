@@ -87,7 +87,21 @@ REST API cannot express them.
   `kbexplorer-template`'s `.agents/skills/wbs-builder/` skill rather than
   reinventing the scaffolding here.
 
+## Quality bar
+
+Before pushing, every gate must pass:
+
+```bash
+npm run lint
+npm run coverage
+npm pack --dry-run
+```
+
+- Coverage floors enforced in CI (`package.json` `coverage` script, Node built-in test coverage): 95% lines, 76% branches, 100% functions.
+- Never lower a threshold, raise it when coverage rises, and do not add coverage-ignore comments.
+- Write tests first for behavior changes.
+
 ## Verification
 
-Run the tests before handing back control. If you cannot fully verify a change,
+Run `npm run lint && npm run coverage && npm pack --dry-run` before handing back control. If you cannot fully verify a change,
 say so explicitly and explain why — never claim "done" with a silent gap.
