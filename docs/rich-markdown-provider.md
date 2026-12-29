@@ -19,7 +19,7 @@ one node plus its typed edges — on top of the released
 |---|---|---|
 | **Full frontmatter** | `node.data` | ARBITRARY keys preserved, not a known subset. Typed scalars, inline `[..]`/`{..}` flow, block sequences (incl. sequences of maps), nested maps and block scalars. |
 | **Embedded blocks** | `node.data.richMarkdown.blocks[]` | Fenced `dot` / `mermaid` / `ics` / `canvas` only. Each carries `kind`, `source`, `hash` (`sha256:hex:…`) and `range` (char offsets), the shape renderers read, plus this package's own `lang`, `content`, `contentHash`, `span`, `contentSpan` and `lines`. |
-| **Access label** | `node.access` | From frontmatter `access`. A label that can't be read becomes `unknown`, which hosts withhold by default. |
+| **Access label** | `node.access` | From frontmatter `access`, so hosts treat the document like a plain one with the same label. |
 | **Cluster** | `node.cluster` | The configured cluster, else frontmatter `cluster`, else `default`. |
 | **Typed edges** | `ProviderResult.edges` | From Markdown links and the annotated `[..](urn){rel=..}` form. Relations are mapped onto the core six-relation taxonomy via `mapRelation`. |
 | **Links (all)** | `node.data.richMarkdown.links[]` | Every link is recorded for provenance; `emitEdge` flags which become edges. |

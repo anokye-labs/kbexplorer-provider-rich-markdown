@@ -1005,27 +1005,6 @@ function stableSlug(name) {
   return readable ? `${slugify(ascii.slice(0, 60))}-${hash}` : `document-${hash}`;
 }
 
-/**
- * Read an authored `access` value, failing closed: `undefined` only when nothing
- * was written, and `unknown` (withheld by default) when any part that sets the
- * policy can't be read. Core 0.6.0 drops the unreadable parts and keeps the rest.
- */
-function accessLabel(value) {
-  const unreadable = [value?.classification, value?.visibility].some(
-    (field) => field != null && typeof field !== 'string',
-  );
-  if (!unreadable && isBlank(value)) return undefined;
-  const label = coerceAccessLabel(value) ?? { classification: 'unknown' };
-  return unreadable ? { ...label, classification: 'unknown' } : label;
-}
-
-/** Nothing was written: absent, blank, or a list or map with only blank values. */
-function isBlank(value) {
-  if (value === undefined || value === null) return true;
-  if (typeof value === 'string') return value.trim() === '';
-  return typeof value === 'object' && Object.values(value).every(isBlank);
-}
-
 /** Pull a declared entity type from frontmatter without ever deriving it from a path. */
 function declaredEntityType(frontmatter) {
   const t = frontmatter?.entityType ?? frontmatter?.['@type'];
@@ -1148,7 +1127,7 @@ export function ingestRichMarkdown(input = {}) {
     },
   };
   // Hosts withhold restricted documents by this field, not by `data.access`.
-  const access = accessLabel(frontmatter.access);
+  const access = coerceAccessLabel(frontmatter.access);
   if (access) node.access = access;
   if (frontmatter.emoji != null) node.emoji = String(frontmatter.emoji);
   if (frontmatter.parent != null) node.parent = String(frontmatter.parent);
