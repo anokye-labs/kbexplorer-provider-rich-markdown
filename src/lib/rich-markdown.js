@@ -864,12 +864,16 @@ function stableSlug(name) {
 
 /**
  * Read an authored `access` value, failing closed: `undefined` only when nothing
- * was written, and `unknown` (withheld by default) when it can't be read. Core
- * 0.6.0 returns `undefined` for both.
+ * was written, and `unknown` (withheld by default) when any part that sets the
+ * policy can't be read. Core 0.6.0 drops the unreadable parts and keeps the rest.
  */
 function accessLabel(value) {
   if (isBlank(value)) return undefined;
-  return coerceAccessLabel(value) ?? { classification: 'unknown' };
+  const label = coerceAccessLabel(value) ?? { classification: 'unknown' };
+  const unreadable = [value.classification, value.visibility].some(
+    (field) => typeof field !== 'string' && !isBlank(field),
+  );
+  return unreadable ? { ...label, classification: 'unknown' } : label;
 }
 
 /** Nothing was written: absent, blank, or a list or map with only blank values. */

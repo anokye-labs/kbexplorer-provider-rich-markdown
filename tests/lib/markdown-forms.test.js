@@ -111,6 +111,8 @@ describe('access label (#32)', () => {
     ['access: top-secret', { classification: 'top-secret' }],
     ['access: [restricted]', { classification: 'unknown' }],
     ['access: true', { classification: 'unknown' }],
+    ['access: { classification: [restricted], visibility: public }', { classification: 'unknown', visibility: 'public' }],
+    ['access:\n  classification: [restricted]\n  visibility: public', { classification: 'unknown', visibility: 'public' }],
     ['access:', undefined],
     ['access: ""', undefined],
     ['access: { classification: "" }', undefined],
