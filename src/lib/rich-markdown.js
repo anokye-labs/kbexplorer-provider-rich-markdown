@@ -47,6 +47,7 @@ import { createHash } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import {
   buildAddress,
+  coerceAccessLabel,
   isAddress,
   mapRelation,
   slugify,
@@ -430,63 +431,111 @@ function lineIndex(body) {
   return out;
 }
 
-const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})\s*(\S[^\r]*)?$/;
+// An info string after a backtick fence can't contain backticks: such a line is
+// an inline code span, not an opening fence.
+const FENCE_OPEN_RE = /^( *)(`{3,}(?!.*`)|~{3,})\s*(\S[^\r]*)?$/;
+const FENCE_CLOSE_RE = /^( *)(`{3,}|~{3,})\s*$/;
+const LIST_MARKER_RE = /^( *(?:[-*+]|\d{1,9}[.)]) +)(?=\S)/;
+const COMMENT_OPEN_RE = /^ {0,3}<!--/;
 
 /**
- * Find every fenced code block in `body`. Returns raw fence descriptors (all
- * languages), each with the inner content and document-relative spans. Used both
- * to extract embedded blocks and to mask code regions before link scanning.
+ * Column where the content of the list item enclosing `lines[at]` starts, or 0
+ * when the line isn't inside a list item.
+ */
+function listContentIndent(lines, at) {
+  const indent = indentOf(lines[at].text);
+  let limit = indent;
+  for (let i = at - 1; i >= 0 && limit > 0; i--) {
+    const { text } = lines[i];
+    const outer = indentOf(text);
+    if (outer >= limit || !text.trim()) continue;
+    const marker = text.match(LIST_MARKER_RE);
+    if (marker && marker[1].length <= indent) return marker[1].length;
+    limit = outer;
+  }
+  return 0;
+}
+
+/**
+ * Match an opening fence at `lines[at]`: at the top level, inside a list item,
+ * or on the same line as a list marker.
+ */
+function matchFenceOpen(lines, at) {
+  const { text } = lines[at];
+  const marker = text.match(LIST_MARKER_RE)?.[1] ?? '';
+  const open = (' '.repeat(marker.length) + text.slice(marker.length)).match(FENCE_OPEN_RE);
+  if (!open) return null;
+  const indent = open[1].length;
+  let container = marker.length;
+  if (!container && indent > 0) container = listContentIndent(lines, at);
+  if (indent - container > 3) return null; // an indented code block
+  return { indent, container, marker: open[2], info: (open[3] ?? '').trim() };
+}
+
+/**
+ * Find every fenced code block and block-level HTML comment in `body`. Returns
+ * raw fence descriptors (all languages), each with the inner content and
+ * document-relative spans, plus the comment spans. Used both to extract embedded
+ * blocks and to mask regions that aren't prose before link scanning.
  *
  * @param {string} body
  * @param {number} bodyOffset  offset of `body` within the full document
  */
-function scanFences(body, bodyOffset = 0) {
+function scanBlocks(body, bodyOffset = 0) {
   const lines = lineIndex(body);
   const fences = [];
+  const comments = [];
   let i = 0;
   while (i < lines.length) {
-    const open = lines[i].text.match(FENCE_OPEN_RE);
+    if (COMMENT_OPEN_RE.test(lines[i].text)) {
+      // The comment block runs to the end of the line that closes it.
+      let last = i;
+      while (last < lines.length - 1 && !lines[last].text.includes('-->')) last++;
+      comments.push({
+        start: bodyOffset + lines[i].start,
+        end: bodyOffset + lines[last].start + lines[last].text.length,
+      });
+      i = last + 1;
+      continue;
+    }
+    const open = matchFenceOpen(lines, i);
     if (!open) {
       i++;
       continue;
     }
-    const indent = open[1].length;
-    const marker = open[2];
-    const info = (open[3] ?? '').trim();
-    const lang = info.split(/\s+/)[0]?.toLowerCase() ?? '';
-    const openLine = i;
-    let close = -1;
-    for (let j = i + 1; j < lines.length; j++) {
-      const t = lines[j].text;
-      const cm = t.match(/^( {0,3})(`{3,}|~{3,})\s*$/);
-      if (cm && cm[2][0] === marker[0] && cm[2].length >= marker.length) {
-        close = j;
+    // The block ends at its closing fence, at the end of the list item that
+    // holds it, or at the end of the document.
+    let end = i + 1;
+    let closed = false;
+    for (; end < lines.length; end++) {
+      const { text } = lines[end];
+      if (text.trim() && indentOf(text) < open.container) break;
+      const cm = text.match(FENCE_CLOSE_RE);
+      if (
+        cm && cm[1].length - open.container <= 3 &&
+        cm[2][0] === open.marker[0] && cm[2].length >= open.marker.length
+      ) {
+        closed = true;
         break;
       }
     }
-    if (close === -1) {
-      // Unterminated fence — treat the rest of the doc as the block body.
-      close = lines.length;
-    }
-    const contentLines = lines.slice(openLine + 1, close);
-    const innerStart = lines[openLine + 1]?.start ?? lines[openLine].start + lines[openLine].text.length;
-    const closeLine = close < lines.length ? lines[close] : null;
-    const innerEnd = closeLine
-      ? closeLine.start - 1
-      : body.length;
-    const blockEnd = closeLine ? closeLine.start + closeLine.text.length : body.length;
-    const content = contentLines.map((l) => l.text).join('\n');
+    const lastLine = closed ? end : end - 1;
+    const blockEnd = lines[lastLine].start + lines[lastLine].text.length;
+    const innerStart = lines[i + 1]?.start ?? blockEnd;
+    const innerEnd = closed ? lines[end].start - 1 : blockEnd;
+    const outdent = new RegExp(`^ {0,${open.indent}}`);
     fences.push({
-      lang,
-      info,
-      content,
-      span: { start: bodyOffset + lines[openLine].start, end: bodyOffset + blockEnd },
+      lang: open.info.split(/\s+/)[0].toLowerCase(),
+      info: open.info,
+      // As in CommonMark, content loses the indentation of its opening fence.
+      content: lines.slice(i + 1, end).map((l) => l.text.replace(outdent, '')).join('\n'),
+      span: { start: bodyOffset + lines[i].start, end: bodyOffset + blockEnd },
       contentSpan: { start: bodyOffset + innerStart, end: bodyOffset + Math.max(innerStart, innerEnd) },
-      lines: { start: openLine + 1, end: (close < lines.length ? close : lines.length - 1) + 1 },
+      lines: { start: i + 1, end: lastLine + 1 },
     });
-    i = close < lines.length ? close + 1 : lines.length;
+    i = lastLine + 1;
   }
-  return fences;
+  return { fences, comments };
 }
 
 /**
@@ -494,6 +543,10 @@ function scanFences(body, bodyOffset = 0) {
  *
  * @param {string} body
  * @param {{ bodyOffset?: number, lineOffset?: number, source?: string }} [opts]
+ * Each block carries the shared render contract (`kind`, `source`, `hash`,
+ * `range`; see `RichMarkdownBlock` in `@anokye-labs/kbexplorer-view-kit`) next to
+ * this package's own field names.
+ *
  * @returns {Array<object>} block descriptors with `contentHash`, spans + `sourceRef`.
  */
 export function extractEmbeddedBlocks(body, opts = {}) {
@@ -502,11 +555,15 @@ export function extractEmbeddedBlocks(body, opts = {}) {
   const source = opts.source;
   const blocks = [];
   let index = 0;
-  for (const fence of scanFences(String(body ?? '').replace(/\r\n/g, '\n'), bodyOffset)) {
+  for (const fence of scanBlocks(String(body ?? '').replace(/\r\n/g, '\n'), bodyOffset).fences) {
     if (!BLOCK_LANG_SET.has(fence.lang)) continue;
     const contentHash = contentHashOf(fence.content);
     blocks.push({
       index: index++,
+      kind: fence.lang,
+      source: fence.content,
+      hash: contentHash,
+      range: fence.span,
       lang: fence.lang,
       info: fence.info,
       content: fence.content,
@@ -525,55 +582,75 @@ export function extractEmbeddedBlocks(body, opts = {}) {
 // Typed link edges
 // ──────────────────────────────────────────────────────────────────────────
 
-/** Replace fenced + inline code regions with same-length spaces so link scanning skips them. */
-function maskCode(body, bodyOffset) {
-  let masked = body;
-  for (const fence of scanFences(body, bodyOffset)) {
-    const start = fence.span.start - bodyOffset;
-    const end = fence.span.end - bodyOffset;
-    masked = masked.slice(0, start) + ' '.repeat(end - start) + masked.slice(end);
+/**
+ * Blank out ordered, non-overlapping spans, keeping newlines so that offsets,
+ * lines and paragraphs stay put.
+ */
+function blankOut(s, spans) {
+  let out = '';
+  let at = 0;
+  for (const { start, end } of spans) {
+    out += s.slice(at, start) + s.slice(start, end).replace(/[^\n]/g, ' ');
+    at = end;
   }
-  return maskInlineCode(masked);
+  return out + s.slice(at);
 }
 
+/** Mask fenced code and HTML comment blocks with same-length blanks. */
+function maskBlocks(body) {
+  const { fences, comments } = scanBlocks(body);
+  const spans = [...fences.map((f) => f.span), ...comments];
+  return blankOut(body, spans.sort((a, b) => a.start - b.start));
+}
+
+const BLANK_LINE_RE = /\n[ \t]*\n/g;
+const BACKTICKS_RE = /`+/y;
+
 /**
- * Mask inline code spans, preserving length. Per CommonMark, an opening run of N
- * backticks is closed by the next run of EXACTLY N backticks; an unmatched run
- * is literal text and left intact.
+ * Mask inline code spans and inline HTML comments, preserving length. Per
+ * CommonMark, an opening run of N backticks is closed by the next run of EXACTLY
+ * N backticks in the same paragraph; an unmatched run is literal text and left
+ * intact.
  */
-function maskInlineCode(s) {
-  const out = s.split('');
+function maskInline(s) {
+  const spans = [];
+  let paragraphEnd = 0;
+  let commentEnd = 0;
   let k = 0;
   while (k < s.length) {
-    if (s[k] !== '`') {
+    if (s[k] === '\\') {
+      k += 2; // an escaped backtick or bracket opens nothing
+      continue;
+    }
+    if (s[k] !== '`' && !s.startsWith('<!--', k)) {
       k++;
       continue;
     }
-    let run = 1;
-    while (s[k + run] === '`') run++;
-    let j = k + run;
+    if (k >= paragraphEnd) {
+      BLANK_LINE_RE.lastIndex = k;
+      paragraphEnd = BLANK_LINE_RE.exec(s)?.index ?? s.length;
+    }
+    const opener = matchAt(BACKTICKS_RE, s, k)?.[0] ?? '<!--';
     let closed = -1;
-    while (j < s.length) {
-      if (s[j] === '`') {
-        let r = 1;
-        while (s[j + r] === '`') r++;
-        if (r === run) {
-          closed = j + run;
-          break;
-        }
-        j += r;
-      } else {
-        j++;
+    if (opener === '<!--') {
+      if (commentEnd < k) commentEnd = (s.indexOf('-->', k) + 1 || s.length + 1) - 1;
+      if (commentEnd < paragraphEnd) closed = commentEnd + 3;
+    } else {
+      const paragraph = s.slice(k + opener.length, paragraphEnd);
+      for (const run of paragraph.matchAll(/`+/g)) {
+        if (run[0].length !== opener.length) continue;
+        closed = k + opener.length + run.index + run[0].length;
+        break;
       }
     }
     if (closed === -1) {
-      k += run; // unmatched backtick run — not a code span
+      k += opener.length;
       continue;
     }
-    for (let p = k; p < closed; p++) if (out[p] !== '\n') out[p] = ' ';
+    spans.push({ start: k, end: closed });
     k = closed;
   }
-  return out.join('');
+  return blankOut(s, spans);
 }
 
 /** Parse a `{rel=foo key="bar baz" flag}` attribute string into an object. */
@@ -590,21 +667,120 @@ function parseAttrs(attrText) {
   return attrs;
 }
 
-// Matches `[text](dest)` with an optional title and an optional `{attrs}` suffix.
-// `dest` is a bare token or an angle-bracketed `<...>`. NOTE: a bare destination
-// can't contain unescaped parentheses (e.g. `kg://x(v2)`); wrap such targets in
-// angle brackets — `[t](<kg://x(v2)>)` — which this pattern handles.
-const LINK_RE = /\[([^\]]*)\]\(\s*(<[^>]+>|[^()\s]+)\s*(?:"[^"]*"|'[^']*')?\)(\{[^}]*\})?/g;
+// The parts of a link after its text. A bare destination may contain escaped or
+// one level of balanced parentheses; anything else needs `<...>`.
+const DEST = String.raw`(<[^<>\n]+>|(?:[^\s()\\<]|\\.|\((?:[^\s()\\]|\\.)*\))(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*)`;
+const TITLE = String.raw`(?:"[^"]*"|'[^']*'|\([^()]*\))`;
+const INLINE_TARGET_RE = new RegExp(String.raw`\(\s*${DEST}(?:\s+${TITLE})?\s*\)`, 'y');
+const REFERENCE_LABEL_RE = /\[([^[\]]*)\]/y;
+const DEFINITION_RE = new RegExp(String.raw`^ {0,3}\[(?!\^)([^[\]\n]+)\]:[ \t]*${DEST}(?:[ \t]+${TITLE})?[ \t]*$`, 'gm');
+const ATTRS_RE = /\{[^}]*\}/y;
+
+/** Run a sticky pattern at one position. */
+function matchAt(re, s, at) {
+  re.lastIndex = at;
+  return re.exec(s);
+}
+
+/** Reference labels match regardless of case and runs of whitespace. */
+const labelKey = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Unwrap `<...>` and backslash escapes of a link destination. */
+function cleanTarget(dest) {
+  const bare = dest.startsWith('<') ? dest.slice(1, -1) : dest;
+  return bare.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
 
 /**
- * Extract typed link facts from a Markdown body. Recognizes plain links and the
- * annotated `[text](urn){rel=..}` form. Relations are mapped onto the core
+ * Find inline (`[text](dest)`) and reference (`[text][ref]`, `[ref][]`, `[ref]`)
+ * links. Brackets are paired, so link text may hold images and brackets of its
+ * own; images aren't links.
+ *
+ * @param {string} text  the original text, used for what authors wrote
+ * @returns {Array<{ start: number, end: number, text: string, href: string, attrs?: string }>}
+ */
+function scanLinks(text) {
+  let masked = maskInline(maskBlocks(text));
+  const definitions = new Map();
+  const definitionSpans = [];
+  for (const m of masked.matchAll(DEFINITION_RE)) {
+    const key = labelKey(text.slice(m.index, m.index + m[0].length).match(/\[([^\]]*)\]/)[1]);
+    if (!definitions.has(key)) definitions.set(key, m[2]);
+    definitionSpans.push({ start: m.index, end: m.index + m[0].length });
+  }
+  masked = blankOut(masked, definitionSpans);
+
+  const targetAt = (start, close) => {
+    const inline = matchAt(INLINE_TARGET_RE, masked, close + 1);
+    if (inline) return { dest: inline[1], end: INLINE_TARGET_RE.lastIndex };
+    const own = text.slice(start + 1, close);
+    const reference = matchAt(REFERENCE_LABEL_RE, masked, close + 1);
+    const label = reference?.[1].trim() ? text.slice(close + 2, REFERENCE_LABEL_RE.lastIndex - 1) : own;
+    const dest = definitions.get(labelKey(label));
+    if (dest === undefined) return null;
+    return { dest, end: reference ? REFERENCE_LABEL_RE.lastIndex : close + 1 };
+  };
+
+  const links = [];
+  let openers = [];
+  let i = 0;
+  while (i < masked.length) {
+    const c = masked[i];
+    if (c === '\\') {
+      i += 2;
+      continue;
+    }
+    if (c === '\n' && /^\n[ \t]*\n/.test(masked.slice(i, masked.indexOf('\n', i + 1) + 1))) {
+      openers = []; // link text can't cross a paragraph
+    } else if (c === '[') {
+      openers.push({ start: i, image: masked[i - 1] === '!' && masked[i - 2] !== '\\' });
+    } else if (c === ']' && openers.length > 0) {
+      const { start, image } = openers.pop();
+      const target = targetAt(start, i);
+      if (target) {
+        const close = i;
+        i = target.end;
+        if (image) continue;
+        const attrs = matchAt(ATTRS_RE, masked, i)?.[0];
+        if (attrs) i += attrs.length;
+        links.push({
+          start,
+          end: i,
+          // An image in the link text contributes its alt text.
+          text: text.slice(start + 1, close).replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'),
+          href: cleanTarget(target.dest),
+          attrs,
+        });
+        openers = openers.filter((o) => o.image); // links don't nest
+        continue;
+      }
+    }
+    i++;
+  }
+  return links;
+}
+
+// Web and file URLs name something outside the graph.
+const EXTERNAL_SCHEMES = new Set(['http', 'https', 'ftp', 'file']);
+
+/** True for a `<scheme>://` address that may name a node. */
+function isGraphAddress(href, scheme) {
+  if (!isAddress(href)) return false;
+  const own = href.slice(0, href.indexOf('://')).toLowerCase();
+  return own === scheme?.toLowerCase() || !EXTERNAL_SCHEMES.has(own);
+}
+
+/**
+ * Extract typed link facts from a Markdown body. Recognizes inline and
+ * reference links and the annotated `[text](urn){rel=..}` form. Relations are mapped onto the core
  * taxonomy; `emitEdge` flags which facts become graph edges (annotated links, or
- * links whose target is a `<scheme>://` address) versus links recorded for
- * provenance only (e.g. external URLs / relative paths).
+ * links whose target is a `<scheme>://` address that isn't a web or file URL)
+ * versus links recorded for provenance only (e.g. external URLs / relative
+ * paths). The address is passed on as written: the host, which sees every node,
+ * resolves it.
  *
  * @param {string} body
- * @param {{ bodyOffset?: number, source?: string, defaultRelation?: string }} [opts]
+ * @param {{ bodyOffset?: number, source?: string, defaultRelation?: string, scheme?: string }} [opts]
  * @returns {Array<object>}
  */
 export function extractLinkEdges(body, opts = {}) {
@@ -612,35 +788,29 @@ export function extractLinkEdges(body, opts = {}) {
   const bodyOffset = opts.bodyOffset ?? 0;
   const source = opts.source;
   const defaultRelation = opts.defaultRelation ?? 'structural';
-  const masked = maskCode(text, bodyOffset);
   const links = [];
   let index = 0;
-  let m;
-  LINK_RE.lastIndex = 0;
-  while ((m = LINK_RE.exec(masked)) !== null) {
-    const linkText = m[1];
-    let href = m[2];
-    if (href.startsWith('<') && href.endsWith('>')) href = href.slice(1, -1);
-    const attrs = parseAttrs(m[3]);
+  for (const link of scanLinks(text)) {
+    const { href } = link;
+    const attrs = parseAttrs(link.attrs);
     const hasRel = typeof attrs.rel === 'string' && attrs.rel.trim() !== '';
     const mapped = mapRelation(hasRel ? attrs.rel : defaultRelation);
-    const span = { start: bodyOffset + m.index, end: bodyOffset + m.index + m[0].length };
-    const address = isAddress(href);
+    const span = { start: bodyOffset + link.start, end: bodyOffset + link.end };
     links.push({
       index: index++,
-      text: linkText,
+      text: link.text,
       href,
       attrs,
       relation: mapped.relation,
       rawRelation: mapped.raw,
-      isAddress: address,
-      emitEdge: hasRel || address,
+      isAddress: isAddress(href),
+      emitEdge: hasRel || isGraphAddress(href, opts.scheme),
       span,
       // Interim provenance (see makeSourceRef / core#23).
       sourceRef: makeSourceRef({
         source,
         span,
-        contentHash: contentHashOf(m[0]),
+        contentHash: contentHashOf(text.slice(link.start, link.end)),
       }),
     });
   }
@@ -653,9 +823,11 @@ export function extractLinkEdges(body, opts = {}) {
 
 /** Best-effort title: first ATX heading, else first non-blank line, else fallback. */
 function deriveTitle(body, fallback) {
-  const heading = body.match(/^\s{0,3}#{1,6}\s+(.*\S)\s*$/m);
+  // Code blocks and comments aren't headings, whatever they contain.
+  const prose = maskBlocks(body);
+  const heading = prose.match(/^ {0,3}#{1,6}[ \t]+(.*\S)[ \t]*$/m);
   if (heading) return heading[1].trim();
-  const firstLine = body.split(/\r?\n/).find((l) => l.trim());
+  const firstLine = prose.split('\n').find((l) => l.trim());
   if (firstLine) return firstLine.trim().slice(0, 200);
   return fallback;
 }
@@ -664,8 +836,47 @@ function deriveTitle(body, fallback) {
 function identityBody(frontmatter, path, title) {
   const fmId = frontmatter?.id;
   if (fmId != null && String(fmId).trim() !== '') return String(fmId).trim();
-  const base = path ? basename(String(path), extname(String(path))) : '';
-  return slugify(base || title || 'document');
+  return path ? stableSlug(pathKey(path)) : stableSlug(title);
+}
+
+/** The whole source path without its extension, spelled the same on every platform. */
+function pathKey(path) {
+  const parts = path.normalize('NFC').split(/[\\/]+/).filter((part) => part !== '' && part !== '.');
+  const key = parts.join('/');
+  return key.slice(0, key.length - extname(key).length);
+}
+
+const MAX_SLUG_LENGTH = 80;
+
+/**
+ * Slug that stays distinct when a slug alone would drop part of the name: letters
+ * outside a-z, `..` segments and very long names add a short hash.
+ */
+function stableSlug(name) {
+  const ascii = name.replace(/[^\x20-\x7E]+/g, ' ');
+  const readable = /[a-z0-9]/i.test(ascii);
+  if (readable && ascii === name && name.length <= MAX_SLUG_LENGTH && !/(^|\/)\.\.(\/|$)/.test(name)) {
+    return slugify(name);
+  }
+  const hash = sha256Hex(name).slice(0, 8);
+  return readable ? `${slugify(ascii.slice(0, 60))}-${hash}` : `document-${hash}`;
+}
+
+/**
+ * Read an authored `access` value, failing closed: `undefined` only when nothing
+ * was written, and `unknown` (withheld by default) when it can't be read. Core
+ * 0.6.0 returns `undefined` for both.
+ */
+function accessLabel(value) {
+  if (isBlank(value)) return undefined;
+  return coerceAccessLabel(value) ?? { classification: 'unknown' };
+}
+
+/** Nothing was written: absent, blank, or a list or map with only blank values. */
+function isBlank(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  return typeof value === 'object' && Object.values(value).every(isBlank);
 }
 
 /** Pull a declared entity type from frontmatter without ever deriving it from a path. */
@@ -702,7 +913,7 @@ function frontmatterConnections(frontmatter) {
  * @param {string}  input.content                The raw Markdown document text.
  * @param {string}  [input.path]                 Repo-relative source path (provenance + id fallback).
  * @param {{ scheme?: string, authority?: string }} [input.identity]  Address config.
- * @param {string}  [input.cluster='default']    Cluster id to assign the node to.
+ * @param {string}  [input.cluster]    Cluster id; else frontmatter `cluster`, else `default`.
  * @param {string}  [input.providerId]           Provider id recorded on the node.
  * @param {string}  [input.entityType]           Override entity type (else read from frontmatter).
  * @returns {{ nodes: object[], edges: object[] }}
@@ -711,10 +922,10 @@ export function ingestRichMarkdown(input = {}) {
   const content = String(input.content ?? '').replace(/\r\n/g, '\n');
   const path = input.path != null ? String(input.path) : undefined;
   const identityOpts = input.identity ?? {};
-  const cluster = input.cluster ?? 'default';
   const providerId = input.providerId;
 
   const { frontmatter, body, bodyOffset } = parseRichFrontmatter(content);
+  const cluster = input.cluster ?? (String(frontmatter.cluster ?? '').trim() || 'default');
   const title =
     frontmatter.title != null && String(frontmatter.title).trim() !== ''
       ? String(frontmatter.title)
@@ -741,7 +952,7 @@ export function ingestRichMarkdown(input = {}) {
   // document-relative). `bodyOffset` chars precede the body; count their lines.
   const lineOffset = content.slice(0, bodyOffset).split('\n').length - 1;
   const blocks = extractEmbeddedBlocks(body, { bodyOffset, lineOffset, source });
-  const links = extractLinkEdges(body, { bodyOffset, source });
+  const links = extractLinkEdges(body, { bodyOffset, source, scheme: identityOpts.scheme });
   const fmConnections = frontmatterConnections(frontmatter);
 
   const entityType = input.entityType ?? declaredEntityType(frontmatter);
@@ -783,11 +994,15 @@ export function ingestRichMarkdown(input = {}) {
       ...frontmatter,
       richMarkdown: {
         source: docSourceRef,
+        frontmatter,
         blocks,
         links,
       },
     },
   };
+  // Hosts withhold restricted documents by this field, not by `data.access`.
+  const access = accessLabel(frontmatter.access);
+  if (access) node.access = access;
   if (frontmatter.emoji != null) node.emoji = String(frontmatter.emoji);
   if (frontmatter.parent != null) node.parent = String(frontmatter.parent);
   if (providerId) node.provider = providerId;

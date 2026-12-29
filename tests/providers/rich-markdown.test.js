@@ -80,6 +80,14 @@ describe('rich-markdown provider — resolve()', () => {
     assert.ok(edges.length >= 3);
   });
 
+  it('gives an absolute path the same id and source as a relative one (#37)', async () => {
+    const path = 'docs/samples/../samples/rich-markdown-sample.md';
+    const p = provider({ options: { path: join(REPO_ROOT, path), cwd: REPO_ROOT } });
+    const { nodes } = await p.resolve({ config: {} });
+    assert.equal(nodes[0].sourceFile.path, 'docs/samples/rich-markdown-sample.md');
+    assert.equal(nodes[0].cluster, 'samples');
+  });
+
   it('applies config.identity scheme/authority to the minted identity address', async () => {
     const p = provider({ options: { content: INLINE } });
     const { nodes } = await p.resolve({

@@ -15,7 +15,7 @@
  *   options.scheme / options.authority — identity address overrides.
  *   options.sourceAuthorityKey — key into `config.identity.sourceAuthorities`.
  *   options.entityType — override the node's entity type (else read from frontmatter).
- *   cluster          — cluster id assigned to the produced node.
+ *   cluster          — cluster id assigned to the produced node (else read from frontmatter).
  *
  * Identity scheme/authority resolve from the provider options first, then the
  * knowledge base's `config.identity` block (an additive v0.1.0 contract), then
@@ -23,7 +23,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { resolve as resolvePath } from 'node:path';
+import { isAbsolute, relative, resolve as resolvePath } from 'node:path';
 import {
   defineProvider,
   PROVIDER_API_VERSION,
@@ -81,7 +81,9 @@ function loadSource(options) {
     const cwd = options.cwd ?? process.cwd();
     const abs = resolvePath(cwd, options.path);
     try {
-      return { content: readFileSync(abs, 'utf-8'), path: options.path };
+      // The id comes from the path, so it can't depend on where the checkout is.
+      const path = isAbsolute(options.path) ? relative(cwd, abs).replaceAll('\\', '/') : options.path;
+      return { content: readFileSync(abs, 'utf-8'), path };
     } catch (err) {
       throw new RichMarkdownError(
         `rich-markdown provider could not read source "${options.path}": ${err.message}`,
@@ -109,7 +111,7 @@ const richMarkdownProvider = defineProvider((config = {}) => {
     async resolve(context = {}) {
       const { content, path } = loadSource(options);
       const identity = resolveIdentityOptions(options, context.config ?? {});
-      const cluster = config.cluster ?? options.cluster ?? 'default';
+      const cluster = config.cluster ?? options.cluster;
       return ingestRichMarkdown({
         content,
         path,

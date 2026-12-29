@@ -18,7 +18,9 @@ one node plus its typed edges — on top of the released
 | Affordance | Where it lands | Notes |
 |---|---|---|
 | **Full frontmatter** | `node.data` | ARBITRARY keys preserved, not a known subset. Typed scalars, inline `[..]`/`{..}` flow, block sequences (incl. sequences of maps), nested maps and block scalars. |
-| **Embedded blocks** | `node.data.richMarkdown.blocks[]` | Fenced `dot` / `mermaid` / `ics` / `canvas` only. Each carries a `contentHash` (`sha256:hex:…`) plus document `span` / `contentSpan` (char offsets) and `lines`. |
+| **Embedded blocks** | `node.data.richMarkdown.blocks[]` | Fenced `dot` / `mermaid` / `ics` / `canvas` only. Each carries `kind`, `source`, `hash` (`sha256:hex:…`) and `range` (char offsets), the shape renderers read, plus this package's own `lang`, `content`, `contentHash`, `span`, `contentSpan` and `lines`. |
+| **Access label** | `node.access` | From frontmatter `access`. A label that can't be read becomes `unknown`, which hosts withhold by default. |
+| **Cluster** | `node.cluster` | The configured cluster, else frontmatter `cluster`, else `default`. |
 | **Typed edges** | `ProviderResult.edges` | From Markdown links and the annotated `[..](urn){rel=..}` form. Relations are mapped onto the core six-relation taxonomy via `mapRelation`. |
 | **Links (all)** | `node.data.richMarkdown.links[]` | Every link is recorded for provenance; `emitEdge` flags which become edges. |
 
@@ -28,8 +30,8 @@ Every node carries **two distinct identifiers** (kbexplorer-template#445 /
 provider #4 — earlier releases collapsed them to one value):
 
 - **`node.id`** — the stable, provider-local slug: the identity-address *body*
-  itself (the frontmatter `id` verbatim or, absent that, a slug of the source
-  path/title). It never varies with addressing config, and edges reference the
+  itself (the frontmatter `id` verbatim or, absent that, a slug of the whole
+  source path, or of the title when there is no path). It never varies with addressing config, and edges reference the
   node by it.
 - **`node.identity`** — the canonical cross-provider address, minted with
   **`buildAddress(body, { scheme, authority })`** from that same body. The body
@@ -44,6 +46,19 @@ rich-markdown-sample                  # node.id (local slug = the opaque body)
 kg://docs/rich-markdown-sample        # node.identity: scheme=kg, authority=docs
 ```
 
+**Set an `id` in the frontmatter.** It is the only id that survives moving or
+renaming the file. Without one, the id follows the path:
+
+| Path | Fallback id |
+|---|---|
+| `README.md` | `readme` |
+| `packages/a/README.md` | `packages-a-readme` |
+| `docs/日本.md` | `docs-` and a short hash of the path |
+
+The hash is added when a slug alone would drop part of the name: letters outside
+a-z, `..` segments, or more than 80 characters. Paths that differ only in
+punctuation, such as `a/b.md` and `a-b.md`, still get the same id.
+
 Scheme/authority resolve from the provider `options`, then the KB's
 `config.identity` block (`scheme`, `authority`, `sourceAuthorities`), then the
 core defaults (`kg://`, no authority).
@@ -51,10 +66,28 @@ core defaults (`kg://`, no authority).
 ### Edge emission rule
 
 An edge is emitted for a link when it carries an explicit `{rel=..}` **or** its
-target is a `<scheme>://` address. Plain relative/non-address links (e.g.
+target is a `<scheme>://` address. `http`, `https`, `ftp` and `file` URLs don't
+count as addresses here, unless one of them is the configured identity scheme. Plain relative/non-address links (e.g.
 `./other.md`) are recorded under `data.richMarkdown.links` for provenance but are
 **not** emitted as edges (they would otherwise dangle). Frontmatter
 `connections:` entries are also emitted as edges (`source: 'frontmatter'`).
+
+An edge keeps its target exactly as written, for example `kg://target`. This
+package sees one file, so it can't tell which node an address names. The **host**
+resolves it against the whole graph.
+
+### Supported Markdown
+
+Links are found in inline (`[a](b)`) and reference (`[a][b]`, `[a][]`, `[a]`)
+form, and may hold images or brackets in their text. Code, HTML comments and
+images are skipped. Blocks are found at the top level and inside list items, and
+lose the indentation of their opening fence.
+
+These forms are **not** recognized:
+
+- autolinks (`<kg://target>`) and links written as HTML
+- fenced blocks inside block quotes, or indented with tabs
+- code marked only by a four-space indent, so links in it are still recorded
 
 ## Provenance — interim seam (core#23)
 
