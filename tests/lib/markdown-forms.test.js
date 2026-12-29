@@ -82,7 +82,8 @@ describe('Markdown forms: blocks (#36)', () => {
 
   it('drops the indentation of a list item from the content', () => {
     const [block] = extractEmbeddedBlocks('- cal\n\n  ```ics\n  BEGIN:VEVENT\n    folded\n  ```');
-    assert.equal(block.content, 'BEGIN:VEVENT\n  folded');
+    assert.equal(block.source, 'BEGIN:VEVENT\n  folded');
+    assert.equal(block.content, '  BEGIN:VEVENT\n    folded');
   });
 
   it('ends an unclosed fence with its list item', () => {

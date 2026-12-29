@@ -438,36 +438,45 @@ const FENCE_CLOSE_RE = /^( *)(`{3,}|~{3,})\s*$/;
 const LIST_MARKER_RE = /^( *(?:[-*+]|\d{1,9}[.)]) +)(?=\S)/;
 const COMMENT_OPEN_RE = /^ {0,3}<!--/;
 
-/**
- * Column where the content of the list item enclosing `lines[at]` starts, or 0
- * when the line isn't inside a list item.
- */
-function listContentIndent(lines, at) {
-  const indent = indentOf(lines[at].text);
-  let limit = indent;
-  for (let i = at - 1; i >= 0 && limit > 0; i--) {
-    const { text } = lines[i];
-    const outer = indentOf(text);
-    if (outer >= limit || !text.trim()) continue;
-    const marker = text.match(LIST_MARKER_RE);
-    if (marker && marker[1].length <= indent) return marker[1].length;
-    limit = outer;
+/** Advance list context only on lines outside fenced code and comments. */
+function listContentIndent(text, stack) {
+  if (!text.trim()) return stack.at(-1) ?? 0;
+  const indent = indentOf(text);
+  const marker = text.match(LIST_MARKER_RE);
+  if (marker) {
+    while (stack.length && stack.at(-1) > indent) stack.pop();
+    stack.push(marker[1].length);
+  } else {
+    while (stack.length && indent < stack.at(-1)) stack.pop();
   }
-  return 0;
+  return stack.at(-1) ?? 0;
+}
+
+function matchCommentOpen(lines, at, container) {
+  const { text } = lines[at];
+  const marker = text.match(LIST_MARKER_RE)?.[1];
+  if (marker) {
+    if (text.slice(marker.length).startsWith('<!--')) return marker.length;
+  } else if (COMMENT_OPEN_RE.test(text)) {
+    return container;
+  }
+
+  if (container > 0 && /^ {0,3}<!--/.test(text.slice(container))) return container;
+  return null;
 }
 
 /**
  * Match an opening fence at `lines[at]`: at the top level, inside a list item,
  * or on the same line as a list marker.
  */
-function matchFenceOpen(lines, at) {
+function matchFenceOpen(lines, at, listIndent) {
   const { text } = lines[at];
   const marker = text.match(LIST_MARKER_RE)?.[1] ?? '';
   const open = (' '.repeat(marker.length) + text.slice(marker.length)).match(FENCE_OPEN_RE);
   if (!open) return null;
-  const indent = open[1].length;
   let container = marker.length;
-  if (!container && indent > 0) container = listContentIndent(lines, at);
+  const indent = open[1].length || container;
+  if (!container && indent > 0) container = listIndent;
   if (indent - container > 3) return null; // an indented code block
   return { indent, container, marker: open[2], info: (open[3] ?? '').trim() };
 }
@@ -483,14 +492,28 @@ function matchFenceOpen(lines, at) {
  */
 function scanBlocks(body, bodyOffset = 0) {
   const lines = lineIndex(body);
+  const listContainers = [];
   const fences = [];
   const comments = [];
   let i = 0;
   while (i < lines.length) {
-    if (COMMENT_OPEN_RE.test(lines[i].text)) {
-      // The comment block runs to the end of the line that closes it.
+    const container = listContentIndent(lines[i].text, listContainers);
+    const commentContainer = matchCommentOpen(lines, i, container);
+    if (commentContainer !== null) {
+      // The comment block runs to the end of the line that closes it, without
+      // crossing out of the list item that contained its opener.
       let last = i;
-      while (last < lines.length - 1 && !lines[last].text.includes('-->')) last++;
+      while (last < lines.length - 1 && !lines[last].text.includes('-->')) {
+        const next = last + 1;
+        if (
+          commentContainer > 0 &&
+          lines[next].text.trim() &&
+          indentOf(lines[next].text) < commentContainer
+        ) {
+          break;
+        }
+        last = next;
+      }
       comments.push({
         start: bodyOffset + lines[i].start,
         end: bodyOffset + lines[last].start + lines[last].text.length,
@@ -498,7 +521,7 @@ function scanBlocks(body, bodyOffset = 0) {
       i = last + 1;
       continue;
     }
-    const open = matchFenceOpen(lines, i);
+    const open = matchFenceOpen(lines, i, container);
     if (!open) {
       i++;
       continue;
@@ -521,14 +544,17 @@ function scanBlocks(body, bodyOffset = 0) {
     }
     const lastLine = closed ? end : end - 1;
     const blockEnd = lines[lastLine].start + lines[lastLine].text.length;
-    const innerStart = lines[i + 1]?.start ?? blockEnd;
+    const innerStart = i + 1 < end ? lines[i + 1].start : blockEnd;
     const innerEnd = closed ? lines[end].start - 1 : blockEnd;
     const outdent = new RegExp(`^ {0,${open.indent}}`);
+    const rawContent = lines.slice(i + 1, end).map((l) => l.text).join('\n');
+    const renderedContent = lines.slice(i + 1, end).map((l) => l.text.replace(outdent, '')).join('\n');
     fences.push({
       lang: open.info.split(/\s+/)[0].toLowerCase(),
       info: open.info,
-      // As in CommonMark, content loses the indentation of its opening fence.
-      content: lines.slice(i + 1, end).map((l) => l.text.replace(outdent, '')).join('\n'),
+      // Preserve the raw slice; rendering removes the opening fence indentation.
+      content: rawContent,
+      source: renderedContent,
       span: { start: bodyOffset + lines[i].start, end: bodyOffset + blockEnd },
       contentSpan: { start: bodyOffset + innerStart, end: bodyOffset + Math.max(innerStart, innerEnd) },
       lines: { start: i + 1, end: lastLine + 1 },
@@ -558,11 +584,12 @@ export function extractEmbeddedBlocks(body, opts = {}) {
   for (const fence of scanBlocks(String(body ?? '').replace(/\r\n/g, '\n'), bodyOffset).fences) {
     if (!BLOCK_LANG_SET.has(fence.lang)) continue;
     const contentHash = contentHashOf(fence.content);
+    const renderedHash = contentHashOf(fence.source);
     blocks.push({
       index: index++,
       kind: fence.lang,
-      source: fence.content,
-      hash: contentHash,
+      source: fence.source,
+      hash: renderedHash,
       range: fence.span,
       lang: fence.lang,
       info: fence.info,
@@ -612,15 +639,28 @@ const BACKTICKS_RE = /`+/y;
  * N backticks in the same paragraph; an unmatched run is literal text and left
  * intact.
  */
-function maskInline(s) {
+function maskInline(s, paragraphBreaks) {
   const spans = [];
   let paragraphEnd = 0;
   let commentEnd = 0;
+  let brackets = 0;
   let k = 0;
   while (k < s.length) {
     if (s[k] === '\\') {
       k += 2; // an escaped backtick or bracket opens nothing
       continue;
+    }
+    if (paragraphBreaks.has(k)) brackets = 0;
+    if (s[k] === '[') {
+      brackets++;
+    } else if (s[k] === ']' && brackets > 0) {
+      brackets--;
+      // Destinations and titles are literal: their backticks aren't code.
+      const target = matchAt(INLINE_TARGET_RE, s, k + 1);
+      if (target) {
+        k = INLINE_TARGET_RE.lastIndex;
+        continue;
+      }
     }
     if (s[k] !== '`' && !s.startsWith('<!--', k)) {
       k++;
@@ -673,7 +713,7 @@ const DEST = String.raw`(<[^<>\n]+>|(?:[^\s()\\<]|\\.|\((?:[^\s()\\]|\\.)*\))(?:
 const TITLE = String.raw`(?:"[^"]*"|'[^']*'|\([^()]*\))`;
 const INLINE_TARGET_RE = new RegExp(String.raw`\(\s*${DEST}(?:\s+${TITLE})?\s*\)`, 'y');
 const REFERENCE_LABEL_RE = /\[([^[\]]*)\]/y;
-const DEFINITION_RE = new RegExp(String.raw`^ {0,3}\[(?!\^)([^[\]\n]+)\]:[ \t]*${DEST}(?:[ \t]+${TITLE})?[ \t]*$`, 'gm');
+const DEFINITION_RE = new RegExp(String.raw`^ {0,3}\[(?!\^)([^[\]\n]+)\]:[ \t]*${DEST}(?:[ \t]+${TITLE})?[ \t]*$`);
 const ATTRS_RE = /\{[^}]*\}/y;
 
 /** Run a sticky pattern at one position. */
@@ -691,6 +731,14 @@ function cleanTarget(dest) {
   return bare.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
+/** An exclamation mark is escaped only after an odd run of backslashes. */
+function imageOpener(s, at) {
+  if (s[at - 1] !== '!') return false;
+  let backslashes = 0;
+  for (let k = at - 2; k >= 0 && s[k] === '\\'; k--) backslashes++;
+  return backslashes % 2 === 0;
+}
+
 /**
  * Find inline (`[text](dest)`) and reference (`[text][ref]`, `[ref][]`, `[ref]`)
  * links. Brackets are paired, so link text may hold images and brackets of its
@@ -700,18 +748,29 @@ function cleanTarget(dest) {
  * @returns {Array<{ start: number, end: number, text: string, href: string, attrs?: string }>}
  */
 function scanLinks(text) {
-  let masked = maskInline(maskBlocks(text));
+  const blockMasked = maskBlocks(text);
+  const paragraphBreaks = new Set([...blockMasked.matchAll(/\n[ \t]*\n/g)].map((m) => m.index));
   const definitions = new Map();
   const definitionSpans = [];
-  for (const m of masked.matchAll(DEFINITION_RE)) {
-    const key = labelKey(text.slice(m.index, m.index + m[0].length).match(/\[([^\]]*)\]/)[1]);
-    if (!definitions.has(key)) definitions.set(key, m[2]);
-    definitionSpans.push({ start: m.index, end: m.index + m[0].length });
+  let paragraph = false;
+  for (const { text: line, start } of lineIndex(blockMasked)) {
+    const m = line.match(DEFINITION_RE);
+    if (!paragraph && m) {
+      const key = labelKey(text.slice(start, start + line.length).match(/\[([^\]]*)\]/)[1]);
+      if (!definitions.has(key)) definitions.set(key, m[2]);
+      definitionSpans.push({ start, end: start + line.length });
+      continue;
+    }
+    // Blank lines and completed headings/thematic breaks end a paragraph;
+    // inline masking must not turn a line of code into a block boundary.
+    paragraph = Boolean(line.trim()) &&
+      !/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line) &&
+      !/^ {0,3}(?:([-*_])(?:[ \t]*\1){2,}[ \t]*|=+[ \t]*)$/.test(line);
   }
-  masked = blankOut(masked, definitionSpans);
+  let masked = maskInline(blankOut(blockMasked, definitionSpans), paragraphBreaks);
 
   const targetAt = (start, close) => {
-    const inline = matchAt(INLINE_TARGET_RE, masked, close + 1);
+    const inline = matchAt(INLINE_TARGET_RE, blockMasked, close + 1);
     if (inline) return { dest: inline[1], end: INLINE_TARGET_RE.lastIndex };
     const own = text.slice(start + 1, close);
     const reference = matchAt(REFERENCE_LABEL_RE, masked, close + 1);
@@ -720,6 +779,30 @@ function scanLinks(text) {
     if (dest === undefined) return null;
     return { dest, end: reference ? REFERENCE_LABEL_RE.lastIndex : close + 1 };
   };
+
+  // Resolve images before links: a link-looking alt-text fragment must neither
+  // emit an edge nor invalidate the opener of a link surrounding the image.
+  const images = [];
+  let imageOpeners = [];
+  for (let at = 0; at < masked.length; at++) {
+    if (masked[at] === '\\') {
+      at++;
+    } else if (paragraphBreaks.has(at)) {
+      imageOpeners = [];
+    } else if (masked[at] === '[') {
+      imageOpeners.push({ start: at, image: imageOpener(masked, at) });
+    } else if (masked[at] === ']' && imageOpeners.length > 0) {
+      const { start, image } = imageOpeners.pop();
+      const target = targetAt(start, at);
+      if (!target) continue;
+      if (image) {
+        while (images.length && images[images.length - 1].start >= start - 1) images.pop();
+        images.push({ start: start - 1, end: target.end });
+      }
+      at = target.end - 1;
+    }
+  }
+  masked = blankOut(masked, images);
 
   const links = [];
   let openers = [];
@@ -730,10 +813,10 @@ function scanLinks(text) {
       i += 2;
       continue;
     }
-    if (c === '\n' && /^\n[ \t]*\n/.test(masked.slice(i, masked.indexOf('\n', i + 1) + 1))) {
+    if (paragraphBreaks.has(i)) {
       openers = []; // link text can't cross a paragraph
     } else if (c === '[') {
-      openers.push({ start: i, image: masked[i - 1] === '!' && masked[i - 2] !== '\\' });
+      openers.push({ start: i, image: imageOpener(masked, i) });
     } else if (c === ']' && openers.length > 0) {
       const { start, image } = openers.pop();
       const target = targetAt(start, i);

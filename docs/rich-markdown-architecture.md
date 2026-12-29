@@ -149,8 +149,8 @@ The node is intentionally distinct from the canonical identity: `node.id` is the
 
 - `kind`, `source`, `hash` and `range`, the shape renderers read
 - `lang`
-- `content`
-- `contentHash` from `contentHashOf(...)`
+- `content` as the raw inner source slice and `contentHash` for that raw slice
+- `source` with opening-fence indentation removed and `hash` for that rendered source
 - `span` and `contentSpan` for document offsets
 - `lines` for source line numbers
 - `sourceRef` created via `makeSourceRef(...)`

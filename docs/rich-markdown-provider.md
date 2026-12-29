@@ -80,8 +80,9 @@ resolves it against the whole graph.
 
 Links are found in inline (`[a](b)`) and reference (`[a][b]`, `[a][]`, `[a]`)
 form, and may hold images or brackets in their text. Code, HTML comments and
-images are skipped. Blocks are found at the top level and inside list items, and
-lose the indentation of their opening fence.
+images are skipped. Blocks are found at the top level and inside list items. `content` and
+`contentHash` preserve the raw inner source slice; `source` and `hash` render
+that content with the opening fence indentation removed.
 
 These forms are **not** recognized:
 

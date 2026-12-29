@@ -23,7 +23,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve as resolvePath } from 'node:path';
+import { relative, resolve as resolvePath } from 'node:path';
 import {
   defineProvider,
   PROVIDER_API_VERSION,
@@ -82,7 +82,7 @@ function loadSource(options) {
     const abs = resolvePath(cwd, options.path);
     try {
       // The id comes from the path, so it can't depend on where the checkout is.
-      const path = isAbsolute(options.path) ? relative(cwd, abs).replaceAll('\\', '/') : options.path;
+      const path = relative(cwd, abs).replaceAll('\\', '/');
       return { content: readFileSync(abs, 'utf-8'), path };
     } catch (err) {
       throw new RichMarkdownError(
