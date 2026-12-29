@@ -437,19 +437,79 @@ const FENCE_OPEN_RE = /^( *)(`{3,}(?!.*`)|~{3,})\s*(\S[^\r]*)?$/;
 const FENCE_CLOSE_RE = /^( *)(`{3,}|~{3,})\s*$/;
 const LIST_MARKER_RE = /^( *(?:[-*+]|\d{1,9}[.)]) +)(?=\S)/;
 const COMMENT_OPEN_RE = /^ {0,3}<!--/;
+const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const HTML_BLOCK_TAG_RE = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|source|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[\t />]|$)/i;
+const HTML_SPECIAL_BLOCK_RE = /^ {0,3}<(?:\?|![A-Z]|!\[CDATA\[)/;
 
-/** Advance list context only on lines outside fenced code and comments. */
-function listContentIndent(text, stack) {
-  if (!text.trim()) return stack.at(-1) ?? 0;
-  const indent = indentOf(text);
-  const marker = text.match(LIST_MARKER_RE);
-  if (marker) {
-    while (stack.length && stack.at(-1) > indent) stack.pop();
-    stack.push(marker[1].length);
-  } else {
-    while (stack.length && indent < stack.at(-1)) stack.pop();
+function isThematicBreak(text, containerIndent) {
+  if (THEMATIC_BREAK_RE.test(text)) return true;
+  return containerIndent > 0 &&
+    indentOf(text) >= containerIndent &&
+    THEMATIC_BREAK_RE.test(text.slice(containerIndent));
+}
+
+function isListBlockBoundary(text, marker, containerIndent, hasListContext) {
+  if (isThematicBreak(text, containerIndent)) return true;
+  const markerText = marker?.[1] ?? '';
+  const content = text.slice(markerText.length);
+  const structuralText = `${' '.repeat(markerText.length)}${content}`;
+  const relativeText = !markerText && hasListContext && indentOf(text) >= containerIndent
+    ? text.slice(containerIndent)
+    : text;
+  return FENCE_OPEN_RE.test(structuralText) ||
+    FENCE_OPEN_RE.test(relativeText) ||
+    COMMENT_OPEN_RE.test(relativeText) ||
+    HTML_BLOCK_TAG_RE.test(markerText ? content : relativeText) ||
+    HTML_SPECIAL_BLOCK_RE.test(markerText ? content : relativeText) ||
+    (markerText && content.startsWith('<!--')) ||
+    (hasListContext && /^ *<!--/.test(relativeText)) ||
+    /^ {0,3}#{1,6}(?:[ \t]|$)/.test(structuralText) ||
+    /^ {0,3}#{1,6}(?:[ \t]|$)/.test(relativeText) ||
+    (markerText && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(content)) ||
+    /^ {0,3}>/.test(structuralText) ||
+    /^ {0,3}>/.test(relativeText) ||
+    (markerText && /^ {0,3}>/.test(content));
+}
+
+/** Advance list context without losing lazy paragraph continuations. */
+function listContentIndent(text, state) {
+  const { containers } = state;
+  if (!text.trim()) {
+    state.lazyParagraph = false;
+    return containers.at(-1) ?? 0;
   }
-  return stack.at(-1) ?? 0;
+  const indent = indentOf(text);
+  const containerIndent = containers.at(-1) ?? 0;
+  const candidate = text.match(LIST_MARKER_RE);
+  const marker = isThematicBreak(text, containerIndent) ? null : candidate;
+  if (marker) {
+    while (containers.length && containers.at(-1) > indent) containers.pop();
+    containers.push(marker[1].length);
+  } else {
+    const blockBoundary = isListBlockBoundary(
+      text,
+      marker,
+      containerIndent,
+      containers.length > 0,
+    );
+    if (
+      containers.length &&
+      indent < containers.at(-1) &&
+      (!state.lazyParagraph || blockBoundary)
+    ) {
+      while (containers.length && indent < containers.at(-1)) containers.pop();
+    }
+    state.lazyParagraph = containers.length > 0 && !blockBoundary;
+    return containers.at(-1) ?? 0;
+  }
+  const blockBoundary = isListBlockBoundary(
+    text,
+    marker,
+    containerIndent,
+    containers.length > 0,
+  );
+  state.lazyParagraph = containers.length > 0 && !blockBoundary;
+  return containers.at(-1) ?? 0;
 }
 
 function matchCommentOpen(lines, at, container) {
@@ -492,12 +552,12 @@ function matchFenceOpen(lines, at, listIndent) {
  */
 function scanBlocks(body, bodyOffset = 0) {
   const lines = lineIndex(body);
-  const listContainers = [];
+  const listState = { containers: [], lazyParagraph: false };
   const fences = [];
   const comments = [];
   let i = 0;
   while (i < lines.length) {
-    const container = listContentIndent(lines[i].text, listContainers);
+    const container = listContentIndent(lines[i].text, listState);
     const commentContainer = matchCommentOpen(lines, i, container);
     if (commentContainer !== null) {
       // The comment block runs to the end of the line that closes it, without
@@ -951,11 +1011,11 @@ function stableSlug(name) {
  * policy can't be read. Core 0.6.0 drops the unreadable parts and keeps the rest.
  */
 function accessLabel(value) {
-  if (isBlank(value)) return undefined;
-  const label = coerceAccessLabel(value) ?? { classification: 'unknown' };
-  const unreadable = [value.classification, value.visibility].some(
-    (field) => typeof field !== 'string' && !isBlank(field),
+  const unreadable = [value?.classification, value?.visibility].some(
+    (field) => field != null && typeof field !== 'string',
   );
+  if (!unreadable && isBlank(value)) return undefined;
+  const label = coerceAccessLabel(value) ?? { classification: 'unknown' };
   return unreadable ? { ...label, classification: 'unknown' } : label;
 }
 

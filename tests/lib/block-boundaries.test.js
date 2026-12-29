@@ -25,6 +25,118 @@ describe('block boundary regressions', () => {
     assert.deepEqual(links, ['kg://visible']);
   });
 
+  it('keeps unordered list context across a lazy paragraph continuation', () => {
+    const body = '- item\nlazy continuation\n  <!--\n  [hidden](kg://hidden)\n[outdented](kg://visible)';
+    assert.deepEqual(
+      extractLinkEdges(body).map((link) => link.href),
+      ['kg://visible'],
+    );
+  });
+
+  it('keeps ordered list context across a lazy paragraph continuation', () => {
+    const body = '1. item\nlazy continuation\n    <!--\n    [hidden](kg://hidden)\n[outdented](kg://visible)';
+    assert.deepEqual(
+      extractLinkEdges(body).map((link) => link.href),
+      ['kg://visible'],
+    );
+  });
+
+  it('retains nested list context across lazy continuation until a genuine outdent', () => {
+    const body = '- outer\n  - inner\n  lazy continuation\n    <!--\n    [hidden](kg://hidden)\n  [outer prose](kg://visible)';
+    assert.deepEqual(
+      extractLinkEdges(body).map((link) => link.href),
+      ['kg://visible'],
+    );
+  });
+
+  it('does not treat a thematic break as a list marker', () => {
+    const body = '- item\n- - -\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('does not recognize a four-space Mermaid fence after a thematic break as list content', () => {
+    const body = '- - -\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('does not turn a nested thematic break into a list container', () => {
+    const body = '1. item\n    - - -\n        ```mermaid\n        graph TD\n        ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('recognizes an ordered-list fence after a lazy paragraph continuation', () => {
+    const body = '1. item\nlazy continuation\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body).map((block) => block.kind), ['mermaid']);
+  });
+
+  it('recognizes an ordered-list fence after a lazy continuation and a blank line', () => {
+    const body = '1. step\ncontinuation\n\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body).map((block) => block.kind), ['mermaid']);
+  });
+
+  it('does not treat prose after a list heading as lazy continuation', () => {
+    const body = '1. # Title\ncontinuation\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  for (const block of ['# Title', '> quote']) {
+    it(`ends lazy context after an ordered list item starting with ${block}`, () => {
+      const body = `10. ${block}\ncontinuation\n    \`\`\`mermaid\n    graph TD\n    \`\`\``;
+      assert.deepEqual(extractEmbeddedBlocks(body), []);
+    });
+  }
+
+  it('ends lazy list context at an outdented block-level HTML tag', () => {
+    const body = '- item\nlazy\n<div>\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  for (const html of ['</div>', '<!DOCTYPE html>', '<?xml version="1.0"?>', '<![CDATA[']) {
+    it(`ends lazy list context at ${html}`, () => {
+      const body = `- item\nlazy\n${html}\n    \`\`\`mermaid\n    graph TD\n    \`\`\``;
+      assert.deepEqual(extractEmbeddedBlocks(body), []);
+    });
+  }
+
+  it('keeps an outdented HTML block boundary through the following blank line', () => {
+    const body = '- item\nlazy\n<div>\n\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('does not treat an inline HTML tag as a block boundary', () => {
+    const body = '- item\nlazy\n<span>\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body).map((block) => block.kind), ['mermaid']);
+  });
+
+  for (const [name, blockLine] of [
+    ['heading', '    # heading'],
+    ['quote', '    > quoted block'],
+  ]) {
+    it(`ends nested lazy continuation at a ${name} block`, () => {
+      const body = `- outer\n  - inner\n${blockLine}\nlazy-looking prose\n      \`\`\`mermaid\n      graph TD\n      \`\`\``;
+      assert.deepEqual(extractEmbeddedBlocks(body), []);
+    });
+  }
+
+  it('does not carry lazy list context across a fenced block', () => {
+    const body = '- item\n  ```text\n  ```\nlazy-looking prose\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('does not carry lazy list context across a comment block', () => {
+    const body = '- item\n  <!--\n  -->\nlazy-looking prose\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
+  it('ends lazy list context at a blank line before distinct outdented prose', () => {
+    const body = '- item\n\n[outdented](kg://visible)\n    ```mermaid\n    graph TD\n    ```';
+    assert.deepEqual(
+      extractLinkEdges(body).map((link) => link.href),
+      ['kg://visible'],
+    );
+    assert.deepEqual(extractEmbeddedBlocks(body), []);
+  });
+
   it('hides ordered four-space-indented comments and Mermaid blocks', () => {
     const body = '1. item\n\n    <!--\n    [hidden](kg://hidden)\n    ```mermaid\n    graph TD\n    ```\n    -->';
     assert.deepEqual(extractLinkEdges(body).map((link) => link.href), []);
