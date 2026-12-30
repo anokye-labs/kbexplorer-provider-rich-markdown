@@ -152,13 +152,9 @@ function unquote(value) {
   return t;
 }
 
-/** Strip a trailing ` # comment` from a bare (unquoted) scalar; quotes are left intact. */
-function stripInlineComment(value) {
-  const s = String(value);
-  if (s.trimStart().startsWith('"') || s.trimStart().startsWith("'")) return s;
-  const m = s.match(/\s+#/);
-  return m ? s.slice(0, m.index) : s;
-}
+// A closing quote must precede EOL or a spaced comment. Skip backslash escapes
+// in double quotes and doubled apostrophes in single quotes.
+const QUOTED_SCALAR_RE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?=$|\s+#)/;
 
 /** Coerce a bare scalar string into a typed JS value. */
 function coerceScalar(raw) {
@@ -178,7 +174,12 @@ function parseScalarOrFlow(input) {
     const parsed = parseFlow(t);
     if (parsed !== undefined) return parsed.value;
   }
-  return coerceScalar(unquote(stripInlineComment(t)));
+  if (t.startsWith('"') || t.startsWith("'")) {
+    const quoted = t.match(QUOTED_SCALAR_RE);
+    return quoted ? unquote(quoted[0]) : t;
+  }
+  const comment = t.search(/\s#/);
+  return coerceScalar(comment < 0 ? t : t.slice(0, comment));
 }
 
 /** Parse a flow collection from the start of `t`; returns `{ value, end }` or undefined. */

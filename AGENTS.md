@@ -97,7 +97,7 @@ npm run coverage
 npm pack --dry-run
 ```
 
-- Coverage floors enforced in CI (`package.json` `coverage` script, Node built-in test coverage): 95% lines, 76% branches, 100% functions.
+- Coverage floors enforced in CI (`package.json` `coverage` script, Node built-in test coverage): 96% lines, 80% branches, 100% functions.
 - Never lower a threshold, raise it when coverage rises, and do not add coverage-ignore comments.
 - Write tests first for behavior changes.
 

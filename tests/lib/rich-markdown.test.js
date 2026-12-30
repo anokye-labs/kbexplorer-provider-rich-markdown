@@ -88,6 +88,40 @@ describe('parseFrontmatterBlock — arbitrary keys + types', () => {
     assert.equal(fm['x-weird_key.v2'], 'kept');
   });
 
+  it('keeps quoted scalars as strings alongside typed bare values', () => {
+    const fm = parseFrontmatterBlock(
+      [
+        'version: "1.10"',
+        'flag: "true"',
+        'n: "null"',
+        `values: ['007', 7, 'false', false, '~', null, ""]`,
+        'count: 3 # still a number',
+      ].join('\n'),
+    );
+    assert.equal(fm.version, '1.10');
+    assert.equal(fm.flag, 'true');
+    assert.equal(fm.n, 'null');
+    assert.deepEqual(fm.values, ['007', 7, 'false', false, '~', null, '']);
+    assert.equal(fm.count, 3);
+  });
+
+  it('strips comments after the closing quote but keeps hashes and escaped quotes inside', () => {
+    const fm = parseFrontmatterBlock(
+      [
+        'title: "Hi" # note',
+        'access: "confidential" # note',
+        'message: "say \\"hi\\" # here" # "outside"',
+        "label: 'it''s #1' # note",
+        'unfinished: "keep # this',
+      ].join('\n'),
+    );
+    assert.equal(fm.title, 'Hi');
+    assert.equal(fm.access, 'confidential');
+    assert.equal(fm.message, 'say "hi" # here');
+    assert.equal(fm.label, "it's #1");
+    assert.equal(fm.unfinished, '"keep # this');
+  });
+
   it('keeps a hex color value (no false comment strip)', () => {
     const fm = parseFrontmatterBlock('color: #ff0000\nname: red # the label');
     assert.equal(fm.color, '#ff0000');
@@ -244,6 +278,17 @@ describe('makeSourceRef (interim — core#23)', () => {
 });
 
 describe('ingestRichMarkdown — identity', () => {
+  it('keeps leading zeros in a quoted id so links still match the node', () => {
+    const { nodes, edges } = ingestRichMarkdown({
+      content: '---\nid: "007"\n---\n[Self](007){rel=leads}',
+    });
+    assert.equal(nodes[0].data.id, '007');
+    assert.equal(nodes[0].id, '007');
+    assert.equal(nodes[0].identity, buildAddress('007'));
+    assert.equal(edges[0].from, nodes[0].id);
+    assert.equal(edges[0].to, nodes[0].id);
+  });
+
   it('emits a local slug id DISTINCT from the canonical identity address (template#445 / #4)', () => {
     const { nodes } = ingestRichMarkdown({
       content: '---\nid: my-doc\nentityType: report\n---\nbody',
