@@ -67,3 +67,6 @@ No build step: the package ships pure ESM JavaScript directly from `src/`.
 ## License
 
 MIT
+## Publishing
+
+Releases are staged to npm through `.github/workflows/publish.yml` using GitHub Actions OIDC Trusted Publishing (`npm stage publish --access public --provenance`) with no stored npm tokens. Pushing a `v*` tag matching `package.json` stages the package; it stays unpublished until a maintainer approves it on npmjs.com with two-factor authentication (2FA). Direct `npm publish` and token-based publishing are not used.
