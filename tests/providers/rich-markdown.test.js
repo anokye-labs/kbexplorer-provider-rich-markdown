@@ -80,6 +80,28 @@ describe('rich-markdown provider — resolve()', () => {
     assert.ok(edges.length >= 3);
   });
 
+  it('normalizes relative paths with dot segments like equivalent absolute paths', async () => {
+    const path = 'docs/tmp/../rich-markdown-architecture.md';
+    const relativeProvider = provider({ options: { path, cwd: REPO_ROOT } });
+    const absoluteProvider = provider({ options: { path: join(REPO_ROOT, path), cwd: REPO_ROOT } });
+    const relativeNode = (await relativeProvider.resolve({ config: {} })).nodes[0];
+    const absoluteNode = (await absoluteProvider.resolve({ config: {} })).nodes[0];
+
+    assert.equal(relativeNode.data.id, undefined, 'exercise the path-derived fallback id');
+    assert.equal(relativeNode.id, absoluteNode.id);
+    assert.equal(relativeNode.identity, absoluteNode.identity);
+    assert.equal(relativeNode.sourceFile.path, absoluteNode.sourceFile.path);
+    assert.equal(relativeNode.sourceFile.path, 'docs/rich-markdown-architecture.md');
+  });
+
+  it('gives an absolute path the same id and source as a relative one (#37)', async () => {
+    const path = 'docs/samples/../samples/rich-markdown-sample.md';
+    const p = provider({ options: { path: join(REPO_ROOT, path), cwd: REPO_ROOT } });
+    const { nodes } = await p.resolve({ config: {} });
+    assert.equal(nodes[0].sourceFile.path, 'docs/samples/rich-markdown-sample.md');
+    assert.equal(nodes[0].cluster, 'samples');
+  });
+
   it('applies config.identity scheme/authority to the minted identity address', async () => {
     const p = provider({ options: { content: INLINE } });
     const { nodes } = await p.resolve({

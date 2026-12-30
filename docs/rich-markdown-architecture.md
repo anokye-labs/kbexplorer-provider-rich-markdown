@@ -85,7 +85,7 @@ This is the registration seam a host uses to load a provider without direct impo
 The provider accepts configuration through the `config` object and `options` block:
 
 - `config.name` becomes the provider display name
-- `config.cluster` and `options.cluster` set the cluster on the node
+- `config.cluster` and `options.cluster` set the cluster on the node, ahead of the frontmatter `cluster`
 - `options.path` loads a file from disk when present
 - `options.content` allows inline Markdown for hermetic tests or callers without a filesystem
 - `options.sourcePath` labels the document when `content` is supplied inline
@@ -147,9 +147,10 @@ The node is intentionally distinct from the canonical identity: `node.id` is the
 
 `extractEmbeddedBlocks(body, opts)` scans fenced code blocks and retains only `dot`, `mermaid`, `ics`, and `canvas`. Each block is stored with:
 
+- `kind`, `source`, `hash` and `range`, the shape renderers read
 - `lang`
-- `content`
-- `contentHash` from `contentHashOf(...)`
+- `content` as the raw inner source slice and `contentHash` for that raw slice
+- `source` with opening-fence indentation removed and `hash` for that rendered source
 - `span` and `contentSpan` for document offsets
 - `lines` for source line numbers
 - `sourceRef` created via `makeSourceRef(...)`
@@ -158,7 +159,7 @@ This is a contract-oriented abstraction for downstream consumers that need to in
 
 ### Links and relation mapping
 
-`extractLinkEdges(body, opts)` masks fenced and inline code, then scans for Markdown links using the `LINK_RE` pattern. It records:
+`extractLinkEdges(body, opts)` masks code and HTML comments, then pairs brackets to find inline and reference links. It records:
 
 - raw `href`
 - parsed attributes from `{rel=...}`
@@ -169,7 +170,7 @@ This is a contract-oriented abstraction for downstream consumers that need to in
 The edge rule is deliberate:
 
 - annotated links with `rel=...` emit an edge
-- links whose target is an address (for example `kg://target`) emit an edge
+- links whose target is an address (for example `kg://target`, but not a web or file URL) emit an edge
 - relative or non-address links are recorded under `node.data.richMarkdown.links` for provenance only
 
 This keeps the provider from creating dangling edges from plain relative links such as `./other.md`.

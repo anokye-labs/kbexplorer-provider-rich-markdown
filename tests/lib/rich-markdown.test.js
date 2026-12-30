@@ -194,14 +194,14 @@ describe('extractLinkEdges', () => {
     assert.equal(squad.attrs.rel, 'leads');
   });
 
-  it('emits edges for address targets (default structural relation)', () => {
+  it('emits edges for address targets, but not for web URLs (#35)', () => {
     const links = extractLinkEdges(body);
     const runtime = links.find((l) => l.href === 'kg://runtime');
     assert.equal(runtime.relation, 'structural');
     assert.equal(runtime.emitEdge, true);
     const ext = links.find((l) => l.href === 'https://example.com');
     assert.equal(ext.isAddress, true);
-    assert.equal(ext.emitEdge, true);
+    assert.equal(ext.emitEdge, false);
   });
 
   it('records but does not emit edges for non-address relative links', () => {
@@ -270,8 +270,8 @@ describe('ingestRichMarkdown — identity', () => {
 
   it('falls back to a slug of the path when no frontmatter id', () => {
     const { nodes } = ingestRichMarkdown({ content: 'no frontmatter here', path: 'docs/My File.md' });
-    assert.equal(nodes[0].id, 'my-file');
-    assert.equal(nodes[0].identity, buildAddress('my-file'));
+    assert.equal(nodes[0].id, 'docs-my-file');
+    assert.equal(nodes[0].identity, buildAddress('docs-my-file'));
   });
 
   it('respects a configurable scheme with no authority', () => {
